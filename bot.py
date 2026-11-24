@@ -946,7 +946,7 @@ FAQ_ANSWERS = {
         "Обращаем внимание, что количество билетов ограничено"
     ),
     "faq_return": (
-        "Вернуть / обменять билет 🔄\n\n"
+        "Вернуть билет 🔄\n\n"
         "Согласно Кодекса Республики Беларусь «О культуре» №413-З от 20.07.2016г. "
         "входные билеты на культурно-зрелищные мероприятия могут быть возвращены "
         "по инициативе гражданина не позднее, чем за 1 (один) день до дня проведения мероприятия.\n\n"
@@ -988,7 +988,7 @@ FAQ_LIST_TEXT = "❓ Часто задаваемые вопросы\n\nВыбе�
 
 FAQ_KB = InlineKeyboardMarkup([
     [InlineKeyboardButton("Где и как купить билет 🎟",     callback_data="faq_buy")],
-    [InlineKeyboardButton("Вернуть / обменять билет 🔄",  callback_data="faq_return")],
+    [InlineKeyboardButton("Вернуть билет 🔄",            callback_data="faq_return")],
     [InlineKeyboardButton("Билеты не пришли на почту 📧", callback_data="faq_notreceived")],
     [InlineKeyboardButton("Не могу купить билет ❌",      callback_data="faq_cantbuy")],
     [InlineKeyboardButton("Нужно ли печатать билет? 🖨",  callback_data="faq_print")],
