@@ -149,7 +149,7 @@ def events_hub_inline() -> InlineKeyboardMarkup:
 
 def main_menu_inline() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton('Выставки "Дом Рождества"',        callback_data="cb_exhibition")],
+        [InlineKeyboardButton("Выставка «Дом Рождества»",        callback_data="cb_exhibition")],
         [InlineKeyboardButton("Предстоящие события 📅",          callback_data="cb_events")],
         [InlineKeyboardButton("Специальные предложения 💝",      callback_data="cb_offers")],
         [InlineKeyboardButton("Часто задаваемые вопросы ❓",     callback_data="cb_faq")],
@@ -1838,7 +1838,7 @@ def main():
         await db.init_db()
         await application.bot.set_my_commands([
             ("menu",          "Главное меню"),
-            ("exhibition",    "Выставки «Дом Рождества»"),
+            ("exhibition",    "Выставка «Дом Рождества»"),
             ("offers",        "Специальные предложения 💝"),
             ("faq",           "Часто задаваемые вопросы ❓"),
             ("contact",       "Связаться с нами 📞"),
