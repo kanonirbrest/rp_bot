@@ -755,14 +755,14 @@ async def _send_certificates(message):
         "которые мы упакуем в красивый подарочный конверт, "
         "чтобы момент дарения уже стал особенным ❤️\n\n"
         "Также доступна покупка онлайн билетов с открытой датой по ссылке:\n"
-        "https://dei-tickets.onrender.com/buy-tickets-smr"
+        "https://tickets.domrp.by/buy-tickets-smr"
         "?utm_source=tg&utm_medium=banner&utm_campaign=podarochniesertifikaty"
     )
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton(
             "🎟 Купить онлайн",
             url=(
-                "https://dei-tickets.onrender.com/buy-tickets-smr"
+                "https://tickets.domrp.by/buy-tickets-smr"
                 "?utm_source=tg&utm_medium=banner&utm_campaign=podarochniesertifikaty"
             ),
         )],
