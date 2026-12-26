@@ -4,6 +4,7 @@ import io
 import logging
 import os
 import re
+import time
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -13,7 +14,7 @@ from telegram import (
     Update,
     WebAppInfo,
 )
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -24,6 +25,8 @@ from telegram.ext import (
     filters,
 )
 
+from telegram.request import HTTPXRequest
+
 import config
 import database as db
 import promo_api
@@ -33,6 +36,58 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
+
+
+class RetryingHTTPXRequest(HTTPXRequest):
+    """Запросы к Telegram API с повторами при кратковременных сбоях сети.
+
+    На VPS канал до api.telegram.org периодически рвётся (ConnectError при
+    отправке: битый keepalive, DNS, лаг сети). PTB по умолчанию сразу
+    пробрасывает NetworkError в хендлер — пользователь остаётся без ответа,
+    а админ получает «🚨 Ошибка в боте». Здесь повторяем тот же запрос до
+    4 раз с нарастающей паузой, а RetryAfter — с паузой, которую просит сам
+    Telegram (если она не слишком большая). Запросы с файлами повторяем
+    только если он точно не дошёл (ConnectError/ConnectTimeout/PoolTimeout)
+    или был отклонён с RetryAfter, чтобы не дублировать загрузки при
+    неоднозначных таймаутах чтения.
+    """
+
+    _RETRY_DELAYS = (0.5, 1.5, 3.0)
+    _NOT_SENT_CAUSES = ("ConnectError", "ConnectTimeout", "PoolTimeout")
+
+    async def _request_wrapper(self, *args, **kwargs):
+        request_data = kwargs.get("request_data")
+        if request_data is None and len(args) > 2:
+            request_data = args[2]
+        has_files = bool(request_data and getattr(request_data, "multipart_data", None))
+
+        for attempt in range(len(self._RETRY_DELAYS) + 1):
+            try:
+                return await super()._request_wrapper(*args, **kwargs)
+            except RetryAfter as exc:
+                if attempt >= len(self._RETRY_DELAYS) or exc.retry_after > 10:
+                    raise
+                logger.warning(
+                    "Telegram API RetryAfter=%ss (попытка %s/%s), жду и повторяю запрос",
+                    exc.retry_after, attempt + 1, len(self._RETRY_DELAYS) + 1,
+                )
+                await asyncio.sleep(exc.retry_after)
+            except (NetworkError, TimedOut) as exc:
+                # BadRequest — подкласс NetworkError в PTB, но это ошибка
+                # запроса (400), а не сети: повторять бессмысленно.
+                if isinstance(exc, BadRequest) or attempt >= len(self._RETRY_DELAYS):
+                    raise
+                cause_name = type(exc.__cause__).__name__ if exc.__cause__ else ""
+                if has_files and cause_name not in self._NOT_SENT_CAUSES:
+                    raise
+                delay = self._RETRY_DELAYS[attempt]
+                logger.warning(
+                    "Сбой сети Telegram API (попытка %s/%s, повтор через %ss): %s: %s",
+                    attempt + 1, len(self._RETRY_DELAYS) + 1, delay,
+                    type(exc).__name__, exc,
+                )
+                await asyncio.sleep(delay)
+
 
 # ── Bottom keyboard ────────────────────────────────────────────────
 MENU_MAIN    = "Главное меню"
@@ -1846,12 +1901,52 @@ def main():
             ("about",         "О RAZMAN production ℹ️"),
         ])
 
+    # Сетевые сбои до Telegram после всех повторов RetryingHTTPXRequest —
+    # не «ошибка в боте», а нестабильность канала: админу шлём сводку не чаще
+    # раза в 10 минут, пользователю пытаемся ответить ещё раз одной фразой.
+    network_alert_state = {"last_sent": 0.0, "count": 0}
+
     async def error_handler(update, context):
         import traceback
         err = context.error
         if isinstance(err, db.TursoError):
             logger.warning("Turso недоступна: %s", err)
             await _reply_db_unavailable(update)
+            return
+        # BadRequest — подкласс NetworkError в PTB, его сюда не берём: это
+        # обычная ошибка запроса, о ней админу нужен полный трейс ниже.
+        if isinstance(err, (NetworkError, TimedOut, RetryAfter)) and not isinstance(err, BadRequest):
+            network_alert_state["count"] += 1
+            logger.warning(
+                "Сбой сети Telegram API (повторы исчерпаны, всего за период: %s): %s: %s",
+                network_alert_state["count"], type(err).__name__, err,
+            )
+            if update and update.effective_message:
+                try:
+                    await update.effective_message.reply_text(
+                        "⚠️ Сбой связи с Telegram. Попробуй, пожалуйста, "
+                        "ещё раз через минуту 🙏"
+                    )
+                except Exception:
+                    pass
+            now = time.monotonic()
+            if now - network_alert_state["last_sent"] >= 600:
+                network_alert_state["last_sent"] = now
+                count = network_alert_state["count"]
+                network_alert_state["count"] = 0
+                alert = (
+                    "⚠️ <b>Нестабильная сеть до Telegram API</b>\n\n"
+                    f"Ошибок сети за период: {count}\n"
+                    f"Последняя: <b>{html.escape(type(err).__name__ + ': ' + str(err))}</b>\n\n"
+                    "Повторы в RetryingHTTPXRequest исчерпаны. Если алерты идут "
+                    "часто — проверяй сеть/DNS VPS до api.telegram.org "
+                    "(или ставь прокси в TELEGRAM_PROXY_URL)."
+                )
+                for admin_id in list(config.ADMIN_IDS):
+                    try:
+                        await context.bot.send_message(admin_id, alert, parse_mode='HTML')
+                    except Exception:
+                        pass
             return
         cause = err.__cause__
         summary = f"{type(err).__name__}: {err}"
@@ -1880,7 +1975,34 @@ def main():
             except Exception:
                 pass
 
-    app = Application.builder().token(config.BOT_TOKEN).post_init(post_init).build()
+    # Таймауты PTB по умолчанию (connect=5c, pool=1c) на VPS маловаты при
+    # нестабильной сети до Telegram — поднимаем и добавляем повторы.
+    tg_request = RetryingHTTPXRequest(
+        connection_pool_size=32,
+        proxy=config.TELEGRAM_PROXY_URL,
+        connect_timeout=10.0,
+        read_timeout=20.0,
+        write_timeout=20.0,
+        pool_timeout=10.0,
+        media_write_timeout=60.0,
+    )
+    tg_get_updates_request = RetryingHTTPXRequest(
+        connection_pool_size=1,
+        proxy=config.TELEGRAM_PROXY_URL,
+        connect_timeout=10.0,
+        read_timeout=20.0,
+        write_timeout=20.0,
+        pool_timeout=10.0,
+        media_write_timeout=60.0,
+    )
+    app = (
+        Application.builder()
+        .token(config.BOT_TOKEN)
+        .request(tg_request)
+        .get_updates_request(tg_get_updates_request)
+        .post_init(post_init)
+        .build()
+    )
     app.add_error_handler(error_handler)
 
     # Review ConversationHandler — первым, чтобы перехватывал раньше других
